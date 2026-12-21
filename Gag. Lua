@@ -686,7 +686,9 @@ addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Pathfinds to li
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Uses speed-limited short hops; switches to pathfinding around obstructions and checks server progress.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 local CANDY_CANE_TARGET_RADIUS = 1800 -- studs; wider search for distant live drops
-local CANDY_CANE_WALK_SPEED = 60
+local CANDY_CANE_WALK_SPEED = 40 -- fast, but steadier than 60 for close pickup approaches
+local CANDY_CANE_WAYPOINT_SPACING = 5
+local CANDY_CANE_STUCK_TIMEOUT = 1.5
 
 local candyCaneData = {
     active = false,
@@ -1862,7 +1864,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                 AgentHeight = 5,
                 AgentCanJump = true,
                 AgentCanClimb = true,
-                WaypointSpacing = 3,
+                WaypointSpacing = CANDY_CANE_WAYPOINT_SPACING,
             })
             path:ComputeAsync(root.Position, targetPosition)
         end)
@@ -1923,7 +1925,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                         end
 
                         local remaining = (root.Position - destination).Magnitude
-                        local waypointReachDistance = waypointIndex == #waypoints and 2.5 or 4
+                        local waypointReachDistance = waypointIndex == #waypoints and 2.5 or 3
                         if remaining <= waypointReachDistance then
                             reachedWaypoint = true
                             break
@@ -1933,7 +1935,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                         if (root.Position - lastProgressPosition).Magnitude >= 0.8 then
                             lastProgressPosition = root.Position
                             lastProgressAt = now
-                        elseif now - lastProgressAt >= 2.0 then
+                        elseif now - lastProgressAt >= CANDY_CANE_STUCK_TIMEOUT then
                             if not jumpRecoveryTried then
                                 jumpRecoveryTried = true
                                 humanoid.Jump = true
@@ -2074,7 +2076,7 @@ local function startCandyCaneCollector()
     candyCaneRuntime.visitedTargets = {}
     candyCaneRuntime.currentTarget = "Watching for random cane spawns"
     candyCaneRuntime.diagnostic = speedApplied
-        and "WalkSpeed 60 active | choosing nearest live pickup."
+        and "WalkSpeed 40 active | choosing nearest live pickup."
         or "WalkSpeed could not be changed; using current character speed."
     updateCandyCaneChaseStatus()
 
