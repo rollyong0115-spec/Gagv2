@@ -2100,15 +2100,27 @@ local function startCandyCaneCollector()
 
             local nextTarget = nil
             local nextDistance = math.huge
-            for _, target in ipairs(targets) do
-                local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
-                if attempts < 2 and target.instance and target.instance.Parent then
-                    local distance = (root.Position - target.position).Magnitude
-                    if distance < nextDistance then
-                        nextDistance = distance
-                        nextTarget = target
+
+            -- Sweep every untouched drop before revisiting a target that did
+            -- not confirm on its first visit. This prevents one slow pickup
+            -- confirmation from making the character stand at the same point
+            -- while other known drop locations are still available.
+            for pass = 1, 2 do
+                nextTarget = nil
+                nextDistance = math.huge
+                for _, target in ipairs(targets) do
+                    local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
+                    local preferredAttempt = (pass == 1 and attempts == 0)
+                        or (pass == 2 and attempts == 1)
+                    if preferredAttempt and target.instance and target.instance.Parent then
+                        local distance = (root.Position - target.position).Magnitude
+                        if distance < nextDistance then
+                            nextDistance = distance
+                            nextTarget = target
+                        end
                     end
                 end
+                if nextTarget then break end
             end
 
             if nextTarget then
@@ -2126,7 +2138,11 @@ local function startCandyCaneCollector()
 
                 local progressAfter = tonumber(candyCaneData.rainCollected)
                 if reached and progressBefore ~= nil then
-                    local confirmDeadline = os.clock() + 1.8
+                    -- Keep the pickup check short so Auto Walk does not pause
+                    -- for several seconds at every landing coordinate. A target
+                    -- without quick confirmation is deferred until untouched
+                    -- targets have had their first pass.
+                    local confirmDeadline = os.clock() + 0.75
                     while os.clock() < confirmDeadline do
                         if generation ~= candyCaneRuntime.movementGeneration
                             or not state.switches.autoCandyCaneChase
@@ -2154,8 +2170,8 @@ local function startCandyCaneCollector()
                             .. nextTarget.name .. " | " .. tostring(reason)
                     else
                         candyCaneRuntime.diagnostic = reached
-                            and "Reached candidate but no pickup confirmation; retrying once."
-                            or "Could not reach candidate; retrying once | " .. tostring(reason)
+                            and "No quick pickup confirmation; moving to the next untouched drop before retrying this one."
+                            or "Could not reach candidate; deferring its retry until untouched drops are checked | " .. tostring(reason)
                     end
                 end
                 updateCandyCaneChaseStatus()
