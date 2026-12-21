@@ -686,8 +686,8 @@ addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Pathfinds to li
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Uses speed-limited short hops; switches to pathfinding around obstructions and checks server progress.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
 local CANDY_CANE_TARGET_RADIUS = 1800 -- studs; wider search for distant live drops
-local CANDY_CANE_PICKUP_RADIUS = 8
-local CANDY_CANE_DEDUPE_RADIUS = 6
+local CANDY_CANE_PICKUP_RADIUS = 5.5
+local CANDY_CANE_DEDUPE_RADIUS = 4
 local CANDY_CANE_WAYPOINT_SPACING = 6
 local CANDY_CANE_STUCK_TIMEOUT = 2.25
 
@@ -1632,8 +1632,8 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
     if not copied then print(report) end
 end)
 
--- Keep the faster speed scoped to Candy Cane Auto Walk, and restore the
--- character's previous value when the worker stops.
+-- Candy Cane Auto Walk preserves the game's live WalkSpeed; it does not
+-- override player upgrades or the normal manual-control movement speed.
 local function restoreCandyCaneWalkSpeed()
     -- Auto Walk no longer overrides WalkSpeed. Keep the game's current speed
     -- (including any player/game boosts) exactly as manual movement would.
