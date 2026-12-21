@@ -3862,7 +3862,7 @@ hint("Safety: all toggles OFF at startup. Paid restart is not enabled in this ev
 setPage("Script Library")
 section("SCRIPT LIBRARY")
 hint("Paste Cobalt / RemoteSpy output. Captures are saved as text only; this page never executes them.", 40)
-local captureFile = "Gagv1/script_library.json"
+local captureFile = "Gagv2/script_library.json"
 local captures, selectedCapture = {}, nil
 local function loadCaptures()
     if type(readfile) ~= "function" or type(isfile) ~= "function" then return end
@@ -3879,8 +3879,8 @@ local function saveCaptures()
         return
     end
     local ok = pcall(function()
-        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Gagv1") then
-            makefolder("Gagv1")
+        if type(isfolder) == "function" and type(makefolder) == "function" and not isfolder("Gagv2") then
+            makefolder("Gagv2")
         end
         writefile(captureFile, HttpService:JSONEncode(captures))
     end)
@@ -3965,7 +3965,7 @@ connect(clearCap.MouseButton1Click, function()
 end)
 loadCaptures()
 refreshCaptures()
-hint("Saved locally in Gagv1/script_library.json when executor file APIs are available. Never store passwords, cookies, or account tokens.", 38)
+hint("Saved locally in Gagv2/script_library.json when executor file APIs are available. Never store passwords, cookies, or account tokens.", 38)
 
 setPage("Settings")
 section("SETTINGS")
