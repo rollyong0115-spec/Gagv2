@@ -685,6 +685,7 @@ addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, pr
 addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Pathfinds to live pickup points and replans when a route is blocked or stuck.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Uses speed-limited short hops; switches to pathfinding around obstructions and checks server progress.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
+local CANDY_CANE_TARGET_RADIUS = 1800 -- studs; wider search for distant live drops
 local CANDY_CANE_WALK_SPEED = 60
 
 local candyCaneData = {
@@ -1703,7 +1704,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
         if not hasVisiblePart then return end
 
         local position = candyCaneInstancePosition(object)
-        if not position or (position - root.Position).Magnitude > 1200 then return end
+        if not position or (position - root.Position).Magnitude > CANDY_CANE_TARGET_RADIUS then return end
 
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
@@ -1770,7 +1771,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             if dropAt and x and z
                 and serverNow >= dropAt
                 and serverNow <= dropAt + fallTime + lifetime
-                and (Vector3.new(x, root.Position.Y, z) - root.Position).Magnitude <= 1200 then
+                and (Vector3.new(x, root.Position.Y, z) - root.Position).Magnitude <= CANDY_CANE_TARGET_RADIUS then
 
                 local exclude = {character}
                 if visualsFolder then exclude[#exclude + 1] = visualsFolder end
@@ -1850,8 +1851,8 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
         if not candyCaneMovementValid(humanoid, root, generation) then
             return false, "Movement cancelled"
         end
-        if (root.Position - targetPosition).Magnitude <= 6 then
-            return true, "Already within pickup range"
+        if (root.Position - targetPosition).Magnitude <= 3 then
+            return true, "Already within close pickup range"
         end
 
         local path
@@ -1922,7 +1923,8 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                         end
 
                         local remaining = (root.Position - destination).Magnitude
-                        if remaining <= 4 then
+                        local waypointReachDistance = waypointIndex == #waypoints and 2.5 or 4
+                        if remaining <= waypointReachDistance then
                             reachedWaypoint = true
                             break
                         end
@@ -1962,7 +1964,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
 
                 if not replanNeeded then
                     local targetDistance = (root.Position - targetPosition).Magnitude
-                    if targetDistance <= 7 then
+                    if targetDistance <= 3 then
                         return true, "Reached"
                     end
                     lastReason = "Final approach needs a new path"
