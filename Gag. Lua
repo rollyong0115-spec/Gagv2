@@ -1723,6 +1723,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             name = tostring(object.Name),
             source = source,
             instance = object,
+            isLiveVisual = true,
         }
     end
 
@@ -1795,6 +1796,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                             name = "Candy Cane #" .. tostring(index),
                             source = "Live event RainData landing coordinate",
                             instance = eventFolder or RS,
+                            isLiveVisual = false,
                         }
                     end
                 end
@@ -1864,10 +1866,11 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
         directRay = workspace:Raycast(rayOrigin, rayTarget - rayOrigin, rayParams)
     end)
 
-    if not directRay then
+    local directDistance = (root.Position - targetPosition).Magnitude
+    if not directRay and directDistance <= 120 then
         humanoid:MoveTo(targetPosition)
         local speed = math.max(tonumber(humanoid.WalkSpeed) or 16, 8)
-        local distance = (root.Position - targetPosition).Magnitude
+        local distance = directDistance
         local directDeadline = os.clock() + math.clamp(distance / speed * 1.8 + 2, 3, 10)
         local lastPosition = root.Position
         local lastProgressAt = os.clock()
@@ -1898,8 +1901,10 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
         if lastReason == "No route found" then
             lastReason = "Direct approach timed out; switching to pathfinding"
         end
-    else
+    elseif directRay then
         lastReason = "Direct route blocked by " .. tostring(directRay.Instance.Name)
+    else
+        lastReason = "Distant target; using pathfinding"
     end
 
     -- Use pathfinding only when a fence, structure, or other obstacle blocks
@@ -2168,11 +2173,28 @@ local function startCandyCaneCollector()
             for pass = 1, 2 do
                 nextTarget = nil
                 nextDistance = math.huge
+
+                local preferredAttempts = pass == 1 and 0 or 1
+                local hasEligibleLiveVisual = false
                 for _, target in ipairs(targets) do
                     local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
-                    local preferredAttempt = (pass == 1 and attempts == 0)
-                        or (pass == 2 and attempts == 1)
-                    if preferredAttempt and target.instance and target.instance.Parent then
+                    if target.isLiveVisual
+                        and attempts == preferredAttempts
+                        and target.instance and target.instance.Parent then
+                        hasEligibleLiveVisual = true
+                        break
+                    end
+                end
+
+                -- Chase confirmed controller visuals first. Predicted RainData
+                -- landing points are used when no untouched live visual is
+                -- currently available, avoiding long walks to empty coordinates.
+                for _, target in ipairs(targets) do
+                    local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
+                    local preferredAttempt = attempts == preferredAttempts
+                    local preferredSource = not hasEligibleLiveVisual or target.isLiveVisual == true
+                    if preferredAttempt and preferredSource
+                        and target.instance and target.instance.Parent then
                         local distance = (root.Position - target.position).Magnitude
                         if distance < nextDistance then
                             nextDistance = distance
