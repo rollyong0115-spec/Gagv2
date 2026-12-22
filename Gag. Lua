@@ -1,4 +1,4 @@
--- GAG HUB V1 | SPEED TOOLS COMPACT GLASS UI
+-- GAG HUB V2 TEST | Candy Cane Auto Walk experiment
 -- Standalone event edition for Xeno (Windows) / Delta (Android-oriented UI).
 -- All automation switches start OFF.
 -- Use only in accordance with Roblox and game rules. Game updates may change remotes.
@@ -44,7 +44,8 @@ end
 for _, child in ipairs(playerGui:GetChildren()) do
     if child:IsA("ScreenGui")
         and (child.Name == "GAG_Christmas_Event_Hub_V1"
-            or child.Name == "GAG_Christmas_Event_Hub") then
+            or child.Name == "GAG_Christmas_Event_Hub"
+            or child.Name == "GAG_Christmas_Event_Hub_V2_TEST") then
         pcall(function() child:Destroy() end)
     end
 end
@@ -159,7 +160,7 @@ local function round(object, radius)
 end
 
 local gui = make("ScreenGui", {
-    Name = "GAG_Christmas_Event_Hub_V1",
+    Name = "GAG_Christmas_Event_Hub_V2_TEST",
     ResetOnSpawn = false,
     IgnoreGuiInset = true,
     DisplayOrder = 950,
@@ -206,7 +207,7 @@ make("TextLabel", {
     Position = UDim2.fromOffset(16, 26),
     Size = UDim2.new(0, 70, 0, 12),
     BackgroundTransparency = 1,
-    Text = "V1.6",
+    Text = "V2 TEST",
     TextColor3 = colors.muted,
     Font = Enum.Font.Gotham,
     TextSize = 8,
@@ -687,10 +688,16 @@ do
 -- The manual reward button remains separate from the walking worker.
 section("★ CANDY CANE CHASE | NEW")
 addToggle("candyCaneMonitor", "Candy Cane Chase Monitor", "Read-only rain ID, progress, and world-object diagnostics.")
-addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (BETA)", "Pathfinds to live pickup points and replans when a route is blocked or stuck.")
+addToggle("autoCandyCaneChase", "Auto Walk Candy Canes (V2 TEST)", "Uses your current game WalkSpeed; prioritizes reachable drops and replans around obstacles.")
 addToggle("autoCandyCaneTeleport", "Auto TP Candy Canes (BETA)", "Targets live canes first and confirms pickups against the Kitsune Candy Canes balance.")
 local CANDY_CANE_CLEANUP_SECONDS = 180
-local CANDY_CANE_WALK_SPEED = 70
+local CANDY_CANE_TARGET_RADIUS = 1800
+local CANDY_CANE_PICKUP_RADIUS = 5.5
+local CANDY_CANE_DEDUPE_RADIUS = 4
+local CANDY_CANE_DROP_MATCH_RADIUS = 20
+local CANDY_CANE_WAYPOINT_SPACING = 6
+local CANDY_CANE_STUCK_TIMEOUT = 2.25
+local CANDY_CANE_CONFIRMATION_TIMEOUT = 2.5
 
 local candyCaneData = {
     active = false,
@@ -848,6 +855,9 @@ local candyCaneLiveCandidates = {}
 local candyCanePendingWorldObjects = {}
 local candyCanePendingWriteIndex = 0
 local candyCaneLiveRainKey = nil
+local candyCaneCandidateSequence = 0
+local candyCaneVisualSeenDrops = {}
+local candyCaneDropGroundCache = {}
 local CANDY_CANE_PENDING_MAX = 1800
 local CANDY_CANE_PENDING_AGE = 120
 
@@ -972,6 +982,9 @@ local function candyCaneVisualSignature(instance)
 
     local position = candyCaneInstancePosition(instance)
     if not position then return false end
+    -- Falling collectibles can be well above the ground when first replicated.
+    -- The event visual folder + small pink/red signature is the primary filter;
+    -- this ray only rejects objects far below the map or excessively high effects.
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     local excluded = {instance}
@@ -982,10 +995,11 @@ local function candyCaneVisualSignature(instance)
     params.FilterDescendantsInstances = excluded
     local ground
     local rayOK = pcall(function()
-        ground = workspace:Raycast(position + Vector3.new(0, 4, 0), Vector3.new(0, -14, 0), params)
+        ground = workspace:Raycast(position + Vector3.new(0, 4, 0), Vector3.new(0, -96, 0), params)
     end)
     if not rayOK or not ground then return false end
-    if math.abs(position.Y - ground.Position.Y) > 6 then return false end
+    local heightAboveGround = position.Y - ground.Position.Y
+    if heightAboveGround < -2 or heightAboveGround > 80 then return false end
 
     return true
 end
@@ -1045,7 +1059,9 @@ local function registerCandyCaneLiveCandidate(object, allowVisual)
         candyCaneRuntime.teleportVisitedTargets[positionKey] = nil
     end
 
+    candyCaneCandidateSequence += 1
     candyCaneLiveCandidates[candidate] = {
+        id = candyCaneCandidateSequence,
         instance = candidate,
         name = tostring(candidate.Name),
         source = source,
@@ -1065,6 +1081,8 @@ local function startCandyCaneLiveTracking()
 
     candyCaneLiveRainKey = rainId
     table.clear(candyCaneLiveCandidates)
+    table.clear(candyCaneVisualSeenDrops)
+    table.clear(candyCaneDropGroundCache)
 
     local now = os.clock()
     for _, record in ipairs(candyCanePendingWorldObjects) do
@@ -1077,9 +1095,12 @@ local function startCandyCaneLiveTracking()
     -- Existing explicitly named/tagged objects are accepted too. The visual
     -- fallback is restricted to recently-added objects to avoid treating
     -- ordinary red/pink map decorations as collectible items.
+    local visualsFolder = workspace:FindFirstChild("CandyCaneChaseVisuals")
     local scanOK, scanError = pcall(function()
-        for _, object in ipairs(workspace:GetDescendants()) do
-            registerCandyCaneLiveCandidate(object, false)
+        if visualsFolder then
+            for _, object in ipairs(visualsFolder:GetDescendants()) do
+                registerCandyCaneLiveCandidate(object, false)
+            end
         end
     end)
     if not scanOK then
@@ -1098,6 +1119,9 @@ end
 -- begins, this lets the watcher inspect items replicated just before the effect.
 connect(workspace.DescendantAdded, function(object)
     if not (object:IsA("BasePart") or object:IsA("Model")) then return end
+    -- Only cache event visual descendants. The old handler stored every new
+    -- Workspace model/part, creating unnecessary churn on mobile clients.
+    if not candyCaneIsInVisualFolder(object) then return end
     candyCanePendingWriteIndex = (candyCanePendingWriteIndex % CANDY_CANE_PENDING_MAX) + 1
     candyCanePendingWorldObjects[candyCanePendingWriteIndex] = {
         object = object,
@@ -1612,6 +1636,7 @@ connect(candyCaneCopyButton.MouseButton1Click, function()
         "Movement targets reached: " .. tostring(candyCaneRuntime.targetsReached)
             .. "/" .. tostring(candyCaneRuntime.targetsTotal),
         "Movement targets skipped: " .. tostring(candyCaneRuntime.targetsSkipped),
+        "Pending pickup confirmations: " .. tostring(candyCaneRuntime.pendingConfirmations or 0),
         "Current movement target: " .. tostring(candyCaneRuntime.currentTarget),
         "Movement status: " .. tostring(candyCaneRuntime.diagnostic),
         "Claim status: " .. tostring(candyCaneRuntime.claimStatus),
@@ -1638,34 +1663,14 @@ end)
 -- Keep the faster speed scoped to Candy Cane Auto Walk, and restore the
 -- character's previous value when the worker stops.
 local function restoreCandyCaneWalkSpeed()
-    local humanoid = candyCaneRuntime.walkSpeedHumanoid
-    local previousSpeed = candyCaneRuntime.walkSpeedBefore
-    if humanoid and humanoid.Parent and type(previousSpeed) == "number" then
-        pcall(function()
-            -- Do not overwrite a speed change made by another game system.
-            if math.abs(humanoid.WalkSpeed - CANDY_CANE_WALK_SPEED) < 0.05 then
-                humanoid.WalkSpeed = previousSpeed
-            end
-        end)
-    end
+    -- Auto Walk never changes the Humanoid's WalkSpeed in V2 TEST.
     candyCaneRuntime.walkSpeedHumanoid = nil
     candyCaneRuntime.walkSpeedBefore = nil
-end
+}
 
 local function applyCandyCaneWalkSpeed(humanoid)
-    if not humanoid or not humanoid.Parent then return false end
-    if candyCaneRuntime.walkSpeedHumanoid ~= humanoid then
-        restoreCandyCaneWalkSpeed()
-        local ok, previousSpeed = pcall(function()
-            return humanoid.WalkSpeed
-        end)
-        candyCaneRuntime.walkSpeedHumanoid = humanoid
-        candyCaneRuntime.walkSpeedBefore = ok and tonumber(previousSpeed) or nil
-    end
-    return pcall(function()
-        humanoid.WalkSpeed = CANDY_CANE_WALK_SPEED
-    end)
-end
+    return humanoid ~= nil and humanoid.Parent ~= nil
+}
 
 -- Stop the active walking worker when the toggle is disabled or the rain ends.
 state.candyCaneStop = function()
@@ -1684,20 +1689,29 @@ end
 
 local function getCandyCaneMovementTargets(canesContainer, chaseModel, character, humanoid, root)
     local targets = {}
-    local seen = {}
+    local seenKeys = {}
+    local eventFolder = findCandyCaneRainDataObject()
+    local rainId = tostring(candyCaneData.rainId or "Unknown")
+    local serverNow = workspace:GetServerTimeNow()
+    local fallTime = math.max(tonumber(candyCaneData.rainDataFall) or 1.4, 0.1)
+    local lifetime = math.max(tonumber(candyCaneData.rainDataLifetime) or 45, 1)
+    local drops = candyCaneData.rainDrops or {}
+    local matchedDrops = {}
 
-    local function addTarget(object, source)
+    local function addLiveTarget(object, source, stableId)
         if not object or not object.Parent
             or not (object:IsA("BasePart") or object:IsA("Model"))
             or object:IsDescendantOf(character) then
-            return
+            return nil
         end
 
         local hasVisiblePart = false
         if object:IsA("BasePart") then
             hasVisiblePart = object.Transparency < 0.98
         else
-            local visibleOK, descendants = pcall(function() return object:GetDescendants() end)
+            local visibleOK, descendants = pcall(function()
+                return object:GetDescendants()
+            end)
             if visibleOK then
                 for _, descendant in ipairs(descendants) do
                     if descendant:IsA("BasePart") and descendant.Transparency < 0.98 then
@@ -1707,14 +1721,18 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                 end
             end
         end
-        if not hasVisiblePart then return end
+        if not hasVisiblePart then return nil end
 
         local position = candyCaneInstancePosition(object)
-        if not position or (position - root.Position).Magnitude > 1200 then return end
+        if not position or (position - root.Position).Magnitude > CANDY_CANE_TARGET_RADIUS then
+            return nil
+        end
 
         local params = RaycastParams.new()
         params.FilterType = Enum.RaycastFilterType.Exclude
         local excluded = {character, object}
+        local visualsFolder = workspace:FindFirstChild("CandyCaneChaseVisuals")
+        if visualsFolder then excluded[#excluded + 1] = visualsFolder end
         if chaseModel then excluded[#excluded + 1] = chaseModel end
         params.FilterDescendantsInstances = excluded
 
@@ -1733,84 +1751,152 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             position.Z
         )
 
-        -- Model identity is more reliable than a rounded coordinate: a cane
-        -- can disappear locally as soon as the controller collects/cleans it.
-        local key = tostring(object)
-        if seen[key] then return end
-        seen[key] = true
+        local key = "live:" .. tostring(stableId or object)
+        if seenKeys[key] then return nil end
+        seenKeys[key] = true
 
-        targets[#targets + 1] = {
+        local target = {
             key = key,
             position = targetPosition,
             name = tostring(object.Name),
             source = source,
             instance = object,
-            live = source == "Live FloatingCollectable visual",
+            live = true,
         }
+        targets[#targets + 1] = target
+        return target
     end
 
-    -- PRIMARY SOURCE: the live client-created pickup models. They are the
-    -- actual objects the player can approach, and disappear when collected,
-    -- expired, or cleaned up. Do not keep chasing their old RainData entries.
-    local visualsFolder = workspace:FindFirstChild("CandyCaneChaseVisuals")
-    if visualsFolder then
-        for _, object in ipairs(visualsFolder:GetDescendants()) do
-            if object:IsA("Model")
-                and string.lower(object.Name) == "floatingcollectable" then
-                addTarget(object, "Live FloatingCollectable visual")
+    -- Use controller-owned live visuals first. Candidate IDs remain stable even
+    -- while a falling visual moves vertically or changes its rounded coordinates.
+    for instance, info in pairs(candyCaneLiveCandidates) do
+        if instance and instance.Parent then
+            local target = addLiveTarget(
+                instance,
+                tostring(info.source or "Live event visual"),
+                info.id
+            )
+            if target then
+                local bestIndex, bestGap = nil, math.huge
+                for index, drop in ipairs(drops) do
+                    if not matchedDrops[index] and type(drop) == "table" then
+                        local x, z = tonumber(drop[2]), tonumber(drop[3])
+                        if x and z then
+                            local dx = target.position.X - x
+                            local dz = target.position.Z - z
+                            local gap = math.sqrt(dx * dx + dz * dz)
+                            if gap < bestGap then
+                                bestGap = gap
+                                bestIndex = index
+                            end
+                        end
+                    end
+                end
+
+                if bestIndex and bestGap <= CANDY_CANE_DROP_MATCH_RADIUS then
+                    local drop = drops[bestIndex]
+                    local dropAt = tonumber(drop[1])
+                    if dropAt then
+                        matchedDrops[bestIndex] = true
+                        candyCaneVisualSeenDrops[bestIndex] = true
+                        target.key = rainId .. ":drop:" .. tostring(bestIndex)
+                        target.name = "Candy Cane #" .. tostring(bestIndex)
+                        target.dropIndex = bestIndex
+                        target.dropAt = dropAt
+                        target.expiresAt = dropAt + fallTime + lifetime
+                        target.source = "Live FloatingCollectable visual (RainData matched)"
+
+                        -- If this drop was tried as a prediction before its visual
+                        -- replicated, the live model gets one fresh, accurate attempt.
+                        local previous = tonumber(candyCaneRuntime.visitedTargets[target.key])
+                        if previous and previous < 99 then
+                            candyCaneRuntime.visitedTargets[target.key] = nil
+                        end
+                    end
+                end
             end
+        else
+            candyCaneLiveCandidates[instance] = nil
         end
-        -- If the folder exists but currently has no live models, wait for the
-        -- next visual spawn instead of chasing stale coordinates from RainData.
-        return targets
     end
 
-    -- FALLBACK ONLY: use scheduled RainData landing coordinates if the live
-    -- visual folder is not present in this client session.
-    local eventFolder = findCandyCaneRainDataObject()
-    local serverNow = workspace:GetServerTimeNow()
-    local fallTime = math.max(tonumber(candyCaneData.rainDataFall) or 1.4, 0.1)
-    local lifetime = math.max(tonumber(candyCaneData.rainDataLifetime) or 45, 1)
-
-    for index, drop in ipairs(candyCaneData.rainDrops or {}) do
-        if type(drop) == "table" then
+    -- RainData gives exact X/Z landing coordinates and a timestamp. Keep it as
+    -- a fallback even when the visual folder exists, but never revive a drop
+    -- after its live visual has already been observed and removed.
+    for index, drop in ipairs(drops) do
+        if type(drop) == "table"
+            and not matchedDrops[index]
+            and not candyCaneVisualSeenDrops[index] then
             local dropAt = tonumber(drop[1])
             local x = tonumber(drop[2])
             local z = tonumber(drop[3])
+            local expiresAt = dropAt and (dropAt + fallTime + lifetime) or nil
+
             if dropAt and x and z
                 and serverNow >= dropAt
-                and serverNow <= dropAt + fallTime + lifetime
-                and (Vector3.new(x, root.Position.Y, z) - root.Position).Magnitude <= 1200 then
+                and expiresAt and serverNow <= expiresAt
+                and (Vector3.new(x, root.Position.Y, z) - root.Position).Magnitude <= CANDY_CANE_TARGET_RADIUS then
 
-                local exclude = {character}
-                if chaseModel then exclude[#exclude + 1] = chaseModel end
-                local params = RaycastParams.new()
-                params.FilterType = Enum.RaycastFilterType.Exclude
-                params.FilterDescendantsInstances = exclude
+                local cacheKey = rainId .. ":" .. tostring(index)
+                local groundY = candyCaneDropGroundCache[cacheKey]
+                if groundY == nil then
+                    local exclude = {character}
+                    local visualsFolder = workspace:FindFirstChild("CandyCaneChaseVisuals")
+                    if visualsFolder then exclude[#exclude + 1] = visualsFolder end
+                    if chaseModel then exclude[#exclude + 1] = chaseModel end
+                    local params = RaycastParams.new()
+                    params.FilterType = Enum.RaycastFilterType.Exclude
+                    params.FilterDescendantsInstances = exclude
 
-                local ground
-                pcall(function()
-                    ground = workspace:Raycast(
-                        Vector3.new(x, (tonumber(candyCaneData.rainDataY) or 1000) + 500, z),
-                        Vector3.new(0, -3000, 0),
-                        params
-                    )
-                end)
-                local groundY = ground and ground.Position.Y or tonumber(candyCaneData.rainDataY)
-                if groundY then
+                    local ground
+                    pcall(function()
+                        ground = workspace:Raycast(
+                            Vector3.new(
+                                x,
+                                (tonumber(candyCaneData.rainDataY) or 1000) + 500,
+                                z
+                            ),
+                            Vector3.new(0, -3000, 0),
+                            params
+                        )
+                    end)
+                    groundY = ground and ground.Position.Y or tonumber(candyCaneData.rainDataY)
+                    if groundY ~= nil then
+                        candyCaneDropGroundCache[cacheKey] = groundY
+                    end
+                end
+
+                if groundY ~= nil then
                     local targetPosition = Vector3.new(
                         x,
                         groundY + humanoid.HipHeight + (root.Size.Y * 0.5) + 0.25,
                         z
                     )
-                    targets[#targets + 1] = {
-                        key = tostring(candyCaneData.rainId) .. ":drop:" .. tostring(index),
-                        position = targetPosition,
-                        name = "Candy Cane #" .. tostring(index),
-                        source = "RainData coordinate fallback (visual folder unavailable)",
-                        instance = eventFolder or workspace,
-                        live = false,
-                    }
+                    local nearExistingTarget = false
+                    for _, existing in ipairs(targets) do
+                        local dx = existing.position.X - x
+                        local dz = existing.position.Z - z
+                        if (dx * dx + dz * dz)
+                            <= (CANDY_CANE_DEDUPE_RADIUS * CANDY_CANE_DEDUPE_RADIUS) then
+                            nearExistingTarget = true
+                            break
+                        end
+                    end
+
+                    if not nearExistingTarget then
+                        local key = rainId .. ":drop:" .. tostring(index)
+                        targets[#targets + 1] = {
+                            key = key,
+                            position = targetPosition,
+                            name = "Candy Cane #" .. tostring(index),
+                            source = "RainData timed landing coordinate",
+                            instance = eventFolder or RS,
+                            live = false,
+                            dropIndex = index,
+                            dropAt = dropAt,
+                            expiresAt = expiresAt,
+                        }
+                    end
                 end
             end
         end
@@ -1837,20 +1923,106 @@ end
 
 -- Recompute the path after a blocked waypoint or a period with no movement.
 -- Never replace a failed path with a blind MoveTo through the obstruction.
-local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation, targetInstance, targetIsLive)
+local function moveCandyCaneCharacter(
+    humanoid,
+    root,
+    targetPosition,
+    generation,
+    targetInstance,
+    targetIsLive,
+    targetExpiresAt
+)
     applyCandyCaneWalkSpeed(humanoid)
     local lastReason = "No route found"
-    local maxReplans = 4
 
-    for planAttempt = 1, maxReplans do
+    local function movementStillValid()
         if not candyCaneMovementValid(humanoid, root, generation) then
             return false, "Movement cancelled"
         end
         if targetIsLive and (not targetInstance or not targetInstance.Parent) then
             return false, "Live pickup disappeared; refreshing target list"
         end
-        if (root.Position - targetPosition).Magnitude <= 6 then
-            return true, "Already within pickup range"
+        if targetExpiresAt and workspace:GetServerTimeNow() > targetExpiresAt then
+            return false, "Drop expired while en route"
+        end
+        return true
+    end
+
+    local valid, invalidReason = movementStillValid()
+    if not valid then return false, invalidReason end
+    if not targetPosition then return false, "Target position unavailable" end
+    if (root.Position - targetPosition).Magnitude <= CANDY_CANE_PICKUP_RADIUS then
+        return true, "Already inside pickup radius"
+    end
+
+    local character = root:FindFirstAncestorOfClass("Model")
+    local excluded = {}
+    if character then excluded[#excluded + 1] = character end
+    local visualsFolder = workspace:FindFirstChild("CandyCaneChaseVisuals")
+    if visualsFolder then excluded[#excluded + 1] = visualsFolder end
+    local chaseModel = workspace:FindFirstChild("CandyCaneChaseModel", true)
+    if chaseModel then excluded[#excluded + 1] = chaseModel end
+    if targetIsLive and targetInstance and targetInstance:IsDescendantOf(workspace) then
+        excluded[#excluded + 1] = targetInstance
+    end
+
+    local rayParams = RaycastParams.new()
+    rayParams.FilterType = Enum.RaycastFilterType.Exclude
+    rayParams.FilterDescendantsInstances = excluded
+
+    local rayOrigin = root.Position + Vector3.new(0, 1.5, 0)
+    local rayTarget = targetPosition + Vector3.new(0, 1.5, 0)
+    local directRay
+    local rayOK = pcall(function()
+        directRay = workspace:Raycast(rayOrigin, rayTarget - rayOrigin, rayParams)
+    end)
+
+    local directDistance = (root.Position - targetPosition).Magnitude
+    if rayOK and not directRay and directDistance <= 120 then
+        humanoid:MoveTo(targetPosition)
+        local speed = math.max(tonumber(humanoid.WalkSpeed) or 16, 8)
+        local directDeadline = os.clock()
+            + math.clamp(directDistance / speed * 1.8 + 2, 3, 10)
+        local lastPosition = root.Position
+        local lastProgressAt = os.clock()
+
+        while os.clock() < directDeadline do
+            valid, invalidReason = movementStillValid()
+            if not valid then return false, invalidReason end
+
+            if (root.Position - targetPosition).Magnitude <= CANDY_CANE_PICKUP_RADIUS then
+                return true, "Direct approach reached pickup radius"
+            end
+
+            local now = os.clock()
+            if (root.Position - lastPosition).Magnitude >= 0.5 then
+                lastPosition = root.Position
+                lastProgressAt = now
+            elseif now - lastProgressAt >= CANDY_CANE_STUCK_TIMEOUT then
+                lastReason = "Direct approach stalled; switching to pathfinding"
+                break
+            end
+            task.wait(0.08)
+        end
+
+        if (root.Position - targetPosition).Magnitude <= CANDY_CANE_PICKUP_RADIUS then
+            return true, "Direct approach reached pickup radius"
+        end
+        if lastReason == "No route found" then
+            lastReason = "Direct approach timed out; switching to pathfinding"
+        end
+    elseif directRay then
+        lastReason = "Direct route blocked by " .. tostring(directRay.Instance.Name)
+    else
+        lastReason = "Distant target or raycast unavailable; using pathfinding"
+    end
+
+    local maxReplans = 2
+    for planAttempt = 1, maxReplans do
+        valid, invalidReason = movementStillValid()
+        if not valid then return false, invalidReason end
+        if (root.Position - targetPosition).Magnitude <= CANDY_CANE_PICKUP_RADIUS then
+            return true, "Reached pickup radius"
         end
 
         local path
@@ -1860,7 +2032,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                 AgentHeight = 5,
                 AgentCanJump = true,
                 AgentCanClimb = true,
-                WaypointSpacing = 3,
+                WaypointSpacing = CANDY_CANE_WAYPOINT_SPACING,
             })
             path:ComputeAsync(root.Position, targetPosition)
         end)
@@ -1868,12 +2040,12 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
         if not pathOK or not path or path.Status ~= Enum.PathStatus.Success then
             lastReason = "Path computation failed"
                 .. (pathError and (": " .. tostring(pathError)) or "")
-            if planAttempt < maxReplans then task.wait(0.25) end
+            if planAttempt < maxReplans then task.wait(0.2) end
         else
             local waypoints = path:GetWaypoints()
             if #waypoints < 2 then
                 lastReason = "Path returned no usable waypoints"
-                if planAttempt < maxReplans then task.wait(0.25) end
+                if planAttempt < maxReplans then task.wait(0.2) end
             else
                 local blocked = false
                 local currentWaypointIndex = 2
@@ -1892,35 +2064,30 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                     local waypoint = waypoints[waypointIndex]
                     local destination = waypoint.Position
 
-                    if not candyCaneMovementValid(humanoid, root, generation) then
+                    valid, invalidReason = movementStillValid()
+                    if not valid then
                         if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                        return false, "Movement cancelled"
-                    end
-                    if targetIsLive and (not targetInstance or not targetInstance.Parent) then
-                        if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                        return false, "Live pickup disappeared; refreshing target list"
+                        return false, invalidReason
                     end
                     if waypoint.Action == Enum.PathWaypointAction.Jump then
                         humanoid.Jump = true
                     end
 
                     humanoid:MoveTo(destination)
-                    local distance = (root.Position - destination).Magnitude
-                    local moveSpeed = math.max(tonumber(humanoid.WalkSpeed) or 16, 8)
-                    local deadline = os.clock() + math.clamp(distance / moveSpeed * 2.5 + 3, 4, 12)
+                    local distanceToWaypoint = (root.Position - destination).Magnitude
+                    local speed = math.max(tonumber(humanoid.WalkSpeed) or 16, 8)
+                    local deadline = os.clock()
+                        + math.clamp(distanceToWaypoint / speed * 2.2 + 2, 3, 10)
                     local lastProgressPosition = root.Position
                     local lastProgressAt = os.clock()
                     local jumpRecoveryTried = false
                     local reachedWaypoint = false
 
                     while os.clock() < deadline do
-                        if not candyCaneMovementValid(humanoid, root, generation) then
+                        valid, invalidReason = movementStillValid()
+                        if not valid then
                             if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                            return false, "Movement cancelled"
-                        end
-                        if targetIsLive and (not targetInstance or not targetInstance.Parent) then
-                            if blockedConnection then pcall(function() blockedConnection:Disconnect() end) end
-                            return false, "Live pickup disappeared; refreshing target list"
+                            return false, invalidReason
                         end
                         if blocked then
                             lastReason = "Path blocked at waypoint " .. tostring(waypointIndex)
@@ -1929,16 +2096,18 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                         end
 
                         local remaining = (root.Position - destination).Magnitude
-                        if remaining <= 4 then
+                        local waypointReachDistance = waypointIndex == #waypoints
+                            and CANDY_CANE_PICKUP_RADIUS or 3.5
+                        if remaining <= waypointReachDistance then
                             reachedWaypoint = true
                             break
                         end
 
                         local now = os.clock()
-                        if (root.Position - lastProgressPosition).Magnitude >= 0.8 then
+                        if (root.Position - lastProgressPosition).Magnitude >= 0.5 then
                             lastProgressPosition = root.Position
                             lastProgressAt = now
-                        elseif now - lastProgressAt >= 2.0 then
+                        elseif now - lastProgressAt >= CANDY_CANE_STUCK_TIMEOUT then
                             if not jumpRecoveryTried then
                                 jumpRecoveryTried = true
                                 humanoid.Jump = true
@@ -1951,7 +2120,7 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                                 break
                             end
                         end
-                        task.wait(0.1)
+                        task.wait(0.08)
                     end
 
                     if not reachedWaypoint then
@@ -1968,13 +2137,12 @@ local function moveCandyCaneCharacter(humanoid, root, targetPosition, generation
                 end
 
                 if not replanNeeded then
-                    local targetDistance = (root.Position - targetPosition).Magnitude
-                    if targetDistance <= 7 then
-                        return true, "Reached"
+                    if (root.Position - targetPosition).Magnitude <= CANDY_CANE_PICKUP_RADIUS then
+                        return true, "Pathfinding reached pickup radius"
                     end
                     lastReason = "Final approach needs a new path"
                 end
-                if planAttempt < maxReplans then task.wait(0.2) end
+                if planAttempt < maxReplans then task.wait(0.15) end
             end
         end
     end
@@ -2072,6 +2240,57 @@ local function tryCandyCanePivotTo(character, root, targetPosition, generation)
         .. string.format("%.1f studs away", (root.Position - targetPosition).Magnitude)
 end
 
+local function selectCandyCaneTarget(targets, root, humanoid, visitedTargets)
+    local speed = math.max(tonumber(humanoid.WalkSpeed) or 16, 8)
+    local serverNow = workspace:GetServerTimeNow()
+
+    for preferredAttempts = 0, 1 do
+        local bestTarget = nil
+        local bestScore = math.huge
+        local bestDistance = math.huge
+
+        for _, target in ipairs(targets) do
+            local attempts = tonumber(visitedTargets[target.key]) or 0
+            if attempts == preferredAttempts
+                and target.instance and target.instance.Parent then
+                local distance = (root.Position - target.position).Magnitude
+                local routeFactor = distance <= 120 and 1.25 or 1.55
+                if not target.live then routeFactor += 0.15 end
+                local estimatedArrival = math.max(0, distance - CANDY_CANE_PICKUP_RADIUS)
+                    / speed * routeFactor + 0.25
+
+                local score
+                if target.expiresAt then
+                    local slack = target.expiresAt - serverNow - estimatedArrival
+                    if slack >= 0 or distance <= CANDY_CANE_PICKUP_RADIUS then
+                        -- Lowest positive slack means the cane is most urgent.
+                        -- A small penalty keeps a real live visual ahead of an
+                        -- equally urgent predicted coordinate.
+                        score = math.max(0, slack) + (target.live and 0 or 1.25)
+                    end
+                else
+                    -- No matching expiry data: use estimated travel time,
+                    -- preferring a live visual over an unverified prediction.
+                    score = 100000 + estimatedArrival + (target.live and 0 or 10)
+                end
+
+                if score and (score < bestScore
+                    or (score == bestScore and distance < bestDistance)) then
+                    bestTarget = target
+                    bestScore = score
+                    bestDistance = distance
+                end
+            end
+        end
+
+        if bestTarget then
+            return bestTarget, bestDistance, bestScore
+        end
+    end
+
+    return nil
+end
+
 local function startCandyCaneCollector()
     if not state.alive or not state.switches.autoCandyCaneChase then return end
     if state.switches.autoCandyCaneTeleport then
@@ -2094,8 +2313,8 @@ local function startCandyCaneCollector()
 
     startCandyCaneLiveTracking()
 
-    local player = game:GetService("Players").LocalPlayer
-    local character = player and player.Character
+    local localPlayer = game:GetService("Players").LocalPlayer
+    local character = localPlayer and localPlayer.Character
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     local root = character and character:FindFirstChild("HumanoidRootPart")
     if not character or not humanoid or not root or humanoid.Health <= 0 then
@@ -2109,16 +2328,69 @@ local function startCandyCaneCollector()
     candyCaneRuntime.collectionRainId = rainId
     candyCaneRuntime.activeHumanoid = humanoid
     candyCaneRuntime.activeRoot = root
-    local speedApplied = applyCandyCaneWalkSpeed(humanoid)
+    local speedAvailable = applyCandyCaneWalkSpeed(humanoid)
     candyCaneRuntime.targetsReached = 0
     candyCaneRuntime.targetsSkipped = 0
     candyCaneRuntime.targetsTotal = 0
     candyCaneRuntime.visitedTargets = {}
-    candyCaneRuntime.currentTarget = "Watching for random cane spawns"
-    candyCaneRuntime.diagnostic = speedApplied
-        and "WalkSpeed 70 target active | choosing nearest live pickup."
-        or "WalkSpeed could not be changed; using current character speed."
+    candyCaneRuntime.pendingConfirmations = 0
+    candyCaneRuntime.currentTarget = "Watching for live cane spawns"
+
+    local currentSpeed = tonumber(humanoid.WalkSpeed) or 16
+    candyCaneRuntime.diagnostic = speedAvailable
+        and ("Using current game WalkSpeed " .. tostring(math.floor(currentSpeed + 0.5))
+            .. " | no speed override | urgent reachable drops first.")
+        or "Humanoid unavailable; movement will retry when the character is ready."
     updateCandyCaneChaseStatus()
+
+    local pendingConfirmations = {}
+    local lastObservedRain = tonumber(candyCaneData.rainCollected)
+    local lastObservedBalance = tonumber(candyCaneData.candyCanes)
+
+    local function reconcilePickupConfirmations(now)
+        local gained = 0
+        local rainNow = tonumber(candyCaneData.rainCollected)
+        local balanceNow = tonumber(candyCaneData.candyCanes)
+
+        if rainNow ~= nil then
+            if lastObservedRain ~= nil and rainNow > lastObservedRain then
+                gained = math.max(gained, math.floor(rainNow - lastObservedRain))
+            end
+            lastObservedRain = rainNow
+        end
+        if balanceNow ~= nil then
+            if lastObservedBalance ~= nil and balanceNow > lastObservedBalance then
+                gained = math.max(gained, math.floor(balanceNow - lastObservedBalance))
+            end
+            lastObservedBalance = balanceNow
+        end
+
+        -- Assign delayed server updates to the oldest reached targets first.
+        -- If the counter advanced beyond the existing queue, the remainder can
+        -- confirm the target the character just reached.
+        local confirmedOld = math.min(gained, #pendingConfirmations)
+        for _ = 1, confirmedOld do
+            local pending = table.remove(pendingConfirmations, 1)
+            candyCaneRuntime.visitedTargets[pending.key] = 99
+            candyCaneRuntime.targetsReached += 1
+        end
+        local unmatchedGain = math.max(0, gained - confirmedOld)
+
+        for index = #pendingConfirmations, 1, -1 do
+            local pending = pendingConfirmations[index]
+            if now - pending.queuedAt >= CANDY_CANE_CONFIRMATION_TIMEOUT then
+                local attempts = math.min(2, (tonumber(pending.attempts) or 0) + 1)
+                candyCaneRuntime.visitedTargets[pending.key] = attempts
+                if attempts >= 2 then
+                    candyCaneRuntime.targetsSkipped += 1
+                end
+                table.remove(pendingConfirmations, index)
+            end
+        end
+
+        candyCaneRuntime.pendingConfirmations = #pendingConfirmations
+        return unmatchedGain
+    end
 
     task.spawn(function()
         while generation == candyCaneRuntime.movementGeneration
@@ -2132,6 +2404,8 @@ local function startCandyCaneCollector()
             and humanoid.Health > 0
             and root.Parent do
 
+            reconcilePickupConfirmations(os.clock())
+
             local latestChaseModel = workspace:FindFirstChild("CandyCaneChaseModel", true)
             local latestContainer = latestChaseModel
                 and latestChaseModel:FindFirstChild("CandyCanes", true)
@@ -2140,89 +2414,98 @@ local function startCandyCaneCollector()
             )
             candyCaneRuntime.targetsTotal = #targets
 
-            local nextTarget = nil
-            local nextDistance = math.huge
-            for _, target in ipairs(targets) do
-                local attempts = tonumber(candyCaneRuntime.visitedTargets[target.key]) or 0
-                if attempts < 2 and target.instance and target.instance.Parent then
-                    local distance = (root.Position - target.position).Magnitude
-                    if distance < nextDistance then
-                        nextDistance = distance
-                        nextTarget = target
-                    end
-                end
-            end
+            local nextTarget, nextDistance = selectCandyCaneTarget(
+                targets, root, humanoid, candyCaneRuntime.visitedTargets
+            )
 
             if nextTarget then
+                local currentAttempts = tonumber(
+                    candyCaneRuntime.visitedTargets[nextTarget.key]
+                ) or 0
                 candyCaneRuntime.currentTarget = nextTarget.name
                     .. " @ " .. nextTarget.key
+                local expiryText = nextTarget.expiresAt
+                    and (" | expires in " .. tostring(math.max(0,
+                        math.floor(nextTarget.expiresAt - workspace:GetServerTimeNow()))) .. "s")
+                    or ""
                 candyCaneRuntime.diagnostic = tostring(nextTarget.source)
-                    .. " | moving to candidate; awaiting server collection confirmation."
+                    .. " | route " .. tostring(math.floor(nextDistance + 0.5)) .. " studs"
+                    .. expiryText .. " | walking at current game speed."
                 updateCandyCaneChaseStatus()
 
-                local progressBefore = tonumber(candyCaneData.rainCollected)
                 local reached, reason = moveCandyCaneCharacter(
-                    humanoid, root, nextTarget.position, generation,
-                    nextTarget.instance, nextTarget.live == true
+                    humanoid,
+                    root,
+                    nextTarget.position,
+                    generation,
+                    nextTarget.instance,
+                    nextTarget.live == true,
+                    nextTarget.expiresAt
                 )
                 if generation ~= candyCaneRuntime.movementGeneration then break end
 
-                local progressAfter = tonumber(candyCaneData.rainCollected)
-                if reached and progressBefore ~= nil then
-                    local confirmDeadline = os.clock() + 1.8
-                    while os.clock() < confirmDeadline do
-                        if generation ~= candyCaneRuntime.movementGeneration
-                            or not state.switches.autoCandyCaneChase
-                            or not candyCaneData.active then
-                            break
-                        end
-                        progressAfter = tonumber(candyCaneData.rainCollected)
-                        if progressAfter and progressAfter > progressBefore then break end
-                        task.wait(0.1)
+                local unmatchedGain = reconcilePickupConfirmations(os.clock())
+                if reached then
+                    if unmatchedGain > 0 then
+                        candyCaneRuntime.visitedTargets[nextTarget.key] = 99
+                        candyCaneRuntime.targetsReached += 1
+                        candyCaneRuntime.diagnostic = "Server confirmed pickup | continuing to next drop."
+                    else
+                        -- Do not stand still waiting for DataStream. Temporarily
+                        -- reserve this key and continue; the next counter update
+                        -- confirms it asynchronously or it becomes eligible for one retry.
+                        candyCaneRuntime.visitedTargets[nextTarget.key] = -1
+                        pendingConfirmations[#pendingConfirmations + 1] = {
+                            key = nextTarget.key,
+                            attempts = currentAttempts,
+                            queuedAt = os.clock(),
+                        }
+                        candyCaneRuntime.pendingConfirmations = #pendingConfirmations
+                        candyCaneRuntime.diagnostic = "Pickup reached | awaiting server confirmation in background | continuing."
                     end
-                end
-
-                if progressBefore ~= nil and progressAfter ~= nil
-                    and progressAfter > progressBefore then
-                    candyCaneRuntime.visitedTargets[nextTarget.key] = 99
-                    candyCaneRuntime.targetsReached += 1
-                    candyCaneRuntime.diagnostic = "Server confirmed pickup | RainCollected "
-                        .. tostring(progressBefore) .. " -> " .. tostring(progressAfter)
                 else
-                    local attempts = (tonumber(candyCaneRuntime.visitedTargets[nextTarget.key]) or 0) + 1
+                    local attempts = math.min(2, currentAttempts + 1)
                     candyCaneRuntime.visitedTargets[nextTarget.key] = attempts
                     if attempts >= 2 then
                         candyCaneRuntime.targetsSkipped += 1
-                        candyCaneRuntime.diagnostic = "No server confirmation after 2 visits: "
+                        candyCaneRuntime.diagnostic = "Target skipped after 2 attempts: "
                             .. nextTarget.name .. " | " .. tostring(reason)
                     else
-                        candyCaneRuntime.diagnostic = reached
-                            and "Reached candidate but no pickup confirmation; retrying once."
-                            or "Could not reach candidate; retrying once | " .. tostring(reason)
+                        candyCaneRuntime.diagnostic = "Route not completed; retry after untouched drops | "
+                            .. tostring(reason)
                     end
                 end
                 updateCandyCaneChaseStatus()
             else
-                candyCaneRuntime.currentTarget = "Waiting for next random spawn"
-                candyCaneRuntime.diagnostic = "No qualified Candy Cane object detected yet; live spawn watcher remains active."
+                candyCaneRuntime.currentTarget = "Watching for new cane spawns"
+                if #pendingConfirmations > 0 then
+                    candyCaneRuntime.diagnostic = "No unvisited reachable drops | "
+                        .. tostring(#pendingConfirmations) .. " pickup confirmation(s) pending."
+                else
+                    candyCaneRuntime.diagnostic = "No reachable live drops yet; watcher remains active."
+                end
                 updateCandyCaneChaseStatus()
-                task.wait(0.35)
+                task.wait(0.25)
             end
         end
 
         if generation == candyCaneRuntime.movementGeneration then
+            reconcilePickupConfirmations(os.clock())
             restoreCandyCaneWalkSpeed()
             candyCaneRuntime.collecting = false
             candyCaneRuntime.activeHumanoid = nil
             candyCaneRuntime.activeRoot = nil
             candyCaneRuntime.currentTarget = "Route stopped"
-            candyCaneRuntime.diagnostic = "Walking stopped | confirmed "
+            candyCaneRuntime.pendingConfirmations = #pendingConfirmations
+            candyCaneRuntime.diagnostic = "Walking stopped | server-confirmed "
                 .. tostring(candyCaneRuntime.targetsReached)
                 .. " | skipped " .. tostring(candyCaneRuntime.targetsSkipped)
+                .. " | pending " .. tostring(#pendingConfirmations)
             updateCandyCaneChaseStatus()
         end
     end)
 end
+
 state.candyCaneStart = startCandyCaneCollector
 
 -- Retry startup while Auto Walk is enabled. This also means a random spawn
