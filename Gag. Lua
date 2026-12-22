@@ -1687,7 +1687,7 @@ state.candyCaneStop = function()
     candyCaneRuntime.currentTarget = "Stopped"
 end
 
-local function getCandyCaneMovementTargets(canesContainer, chaseModel, character, humanoid, root)
+local function getCandyCaneMovementTargets(canesContainer, chaseModel, character, humanoid, root, includeRainData)
     local targets = {}
     local seenKeys = {}
     local eventFolder = findCandyCaneRainDataObject()
@@ -1797,6 +1797,7 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                     local drop = drops[bestIndex]
                     local dropAt = tonumber(drop[1])
                     if dropAt then
+                        local visualWasAlreadySeen = candyCaneVisualSeenDrops[bestIndex] == true
                         matchedDrops[bestIndex] = true
                         candyCaneVisualSeenDrops[bestIndex] = true
                         target.key = rainId .. ":drop:" .. tostring(bestIndex)
@@ -1808,9 +1809,11 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
 
                         -- If this drop was tried as a prediction before its visual
                         -- replicated, the live model gets one fresh, accurate attempt.
-                        local previous = tonumber(candyCaneRuntime.visitedTargets[target.key])
-                        if previous and previous < 99 then
-                            candyCaneRuntime.visitedTargets[target.key] = nil
+                        if not visualWasAlreadySeen then
+                            local previous = tonumber(candyCaneRuntime.visitedTargets[target.key])
+                            if previous and previous < 99 then
+                                candyCaneRuntime.visitedTargets[target.key] = nil
+                            end
                         end
                     end
                 end
@@ -1818,6 +1821,10 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
         else
             candyCaneLiveCandidates[instance] = nil
         end
+    end
+
+    if includeRainData ~= true then
+        return targets
     end
 
     -- RainData gives exact X/Z landing coordinates and a timestamp. Keep it as
@@ -2410,7 +2417,7 @@ local function startCandyCaneCollector()
             local latestContainer = latestChaseModel
                 and latestChaseModel:FindFirstChild("CandyCanes", true)
             local targets = getCandyCaneMovementTargets(
-                latestContainer, latestChaseModel, character, humanoid, root
+                latestContainer, latestChaseModel, character, humanoid, root, true
             )
             candyCaneRuntime.targetsTotal = #targets
 
@@ -2539,7 +2546,7 @@ local function getCandyCaneTeleportTargets(canesContainer, chaseModel, character
     -- markers so a previously observed-and-removed cane is not resurrected.
     if not visualsFolder then
         targets = getCandyCaneMovementTargets(
-            canesContainer, chaseModel, character, humanoid, root
+            canesContainer, chaseModel, character, humanoid, root, true
         )
         for i = #targets, 1, -1 do
             local target = targets[i]
@@ -2570,7 +2577,7 @@ local function getCandyCaneTeleportTargets(canesContainer, chaseModel, character
     -- First add every currently visible FloatingCollectable. The model's live
     -- position overrides the scheduled X/Z point for the same drop.
     local liveTargets = getCandyCaneMovementTargets(
-        canesContainer, chaseModel, character, humanoid, root
+        canesContainer, chaseModel, character, humanoid, root, false
     )
     local matchedDrops = {}
     local drops = candyCaneData.rainDrops or {}
