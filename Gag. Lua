@@ -895,17 +895,20 @@ local function candyCaneIsInVisualFolder(instance)
 end
 
 local function candyCaneMetadataMatch(instance)
-    if not instance or not candyCaneIsInVisualFolder(instance) then
-        return false
-    end
+    if not instance then return false end
 
     local lowerName = string.lower(tostring(instance.Name or ""))
+    -- The controller's exact live-object name is a strong identifier even
+    -- when replication parents it outside CandyCaneChaseVisuals.
     if lowerName == "floatingcollectable" and instance:IsA("Model") then
         return true, "Controller-owned FloatingCollectable model"
     end
 
-    -- Attribute/tag fallbacks are accepted only inside the controller's
-    -- temporary visual folder, never from static map decorations.
+    -- Attribute/tag fallbacks remain restricted to the temporary visual
+    -- folder, so ordinary map decorations are not treated as collectibles.
+    if not candyCaneIsInVisualFolder(instance) then
+        return false
+    end
     local attributes = {}
     pcall(function() attributes = instance:GetAttributes() end)
     for key, value in pairs(attributes) do
@@ -1102,6 +1105,14 @@ local function startCandyCaneLiveTracking()
                 registerCandyCaneLiveCandidate(object, false)
             end
         end
+        -- Some controller builds parent FloatingCollectable models directly
+        -- under Workspace/Interaction instead of the usual visual folder.
+        for _, object in ipairs(workspace:GetDescendants()) do
+            if object:IsA("Model")
+                and string.lower(tostring(object.Name)) == "floatingcollectable" then
+                registerCandyCaneLiveCandidate(object, false)
+            end
+        end
     end)
     if not scanOK then
         candyCaneRuntime.diagnostic = "Live world scan error: " .. tostring(scanError)
@@ -1111,7 +1122,7 @@ local function startCandyCaneLiveTracking()
             candidateCount += 1
         end
         candyCaneRuntime.diagnostic = "Live spawn watcher ready | candidates: "
-            .. tostring(candidateCount)
+            .. tostring(candidateCount) .. " | exact live models scanned"
     end
 end
 
@@ -1119,9 +1130,11 @@ end
 -- begins, this lets the watcher inspect items replicated just before the effect.
 connect(workspace.DescendantAdded, function(object)
     if not (object:IsA("BasePart") or object:IsA("Model")) then return end
-    -- Only cache event visual descendants. The old handler stored every new
-    -- Workspace model/part, creating unnecessary churn on mobile clients.
-    if not candyCaneIsInVisualFolder(object) then return end
+    -- Watch the normal visual folder plus the controller's exact live model
+    -- name wherever it is parented. Ignore unrelated Workspace churn.
+    local isExactLiveModel = object:IsA("Model")
+        and string.lower(tostring(object.Name)) == "floatingcollectable"
+    if not candyCaneIsInVisualFolder(object) and not isExactLiveModel then return end
     candyCanePendingWriteIndex = (candyCanePendingWriteIndex % CANDY_CANE_PENDING_MAX) + 1
     candyCanePendingWorldObjects[candyCanePendingWriteIndex] = {
         object = object,
@@ -1779,7 +1792,12 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
             if target then
                 local bestIndex, bestGap = nil, math.huge
                 for index, drop in ipairs(drops) do
-                    if not matchedDrops[index] and type(drop) == "table" then
+                    local dropKey = rainId .. ":drop:" .. tostring(index)
+                    local alreadyConfirmed =
+                        tonumber(candyCaneRuntime.visitedTargets[dropKey]) == 99
+                    if not matchedDrops[index]
+                        and not alreadyConfirmed
+                        and type(drop) == "table" then
                         local x, z = tonumber(drop[2]), tonumber(drop[3])
                         if x and z then
                             local dx = target.position.X - x
@@ -1804,7 +1822,12 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
                         target.name = "Candy Cane #" .. tostring(bestIndex)
                         target.dropIndex = bestIndex
                         target.dropAt = dropAt
-                        target.expiresAt = dropAt + fallTime + lifetime
+                        local matchedExpiry = dropAt + fallTime + lifetime
+                        -- A live controller model is stronger evidence than a
+                        -- stale RainData timestamp. Keep it targetable, but let
+                        -- the official proximity controller decide collection.
+                        target.expiresAt = serverNow <= matchedExpiry
+                            and matchedExpiry or nil
                         target.source = "Live FloatingCollectable visual (RainData matched)"
 
                         -- If this drop was tried as a prediction before its visual
@@ -1831,15 +1854,19 @@ local function getCandyCaneMovementTargets(canesContainer, chaseModel, character
     -- a fallback even when the visual folder exists, but never revive a drop
     -- after its live visual has already been observed and removed.
     for index, drop in ipairs(drops) do
-        if type(drop) == "table"
-            and not matchedDrops[index]
-            and not candyCaneVisualSeenDrops[index] then
+        if type(drop) == "table" and not matchedDrops[index] then
             local dropAt = tonumber(drop[1])
             local x = tonumber(drop[2])
             local z = tonumber(drop[3])
             local expiresAt = dropAt and (dropAt + fallTime + lifetime) or nil
+            local key = rainId .. ":drop:" .. tostring(index)
+            local attempts = tonumber(candyCaneRuntime.visitedTargets[key]) or 0
 
-            if dropAt and x and z
+            -- If a live model disappeared before DataStream confirmed pickup,
+            -- restore its RainData coordinate for one remaining attempt.
+            -- Confirmed, pending, and twice-failed targets stay out of the queue.
+            if attempts >= 0 and attempts < 2
+                and dropAt and x and z
                 and serverNow >= dropAt
                 and expiresAt and serverNow <= expiresAt
                 and (Vector3.new(x, root.Position.Y, z) - root.Position).Magnitude <= CANDY_CANE_TARGET_RADIUS then
